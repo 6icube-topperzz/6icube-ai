@@ -1,8 +1,31 @@
-fastapi==0.111.0
-uvicorn[standard]==0.30.1
-pydantic==2.7.4
-httpx==0.27.0
-python-dotenv==1.0.1
-asyncpg==0.29.0
-anthropic==0.30.0
-openai==1.35.3
+# Core API
+fastapi
+uvicorn[standard]
+pydantic
+pydantic-settings
+python-dotenv
+
+# HTTP + DB
+httpx
+asyncpg
+
+# LLM (demo: Groq · no Claude)
+groq
+
+# Voice (Sarvam SDK)
+sarvamai
+
+# Session state (Upstash Redis)
+redis
+
+# File handling
+python-multipart
+aiofiles
+
+# PDF generation (pure Python · no C deps · replaces WeasyPrint)
+fpdf2
+
+# DEFERRED TO WEEK 3 (semantic search · embeddings)
+# sentence-transformers
+# torch
+# numpy
