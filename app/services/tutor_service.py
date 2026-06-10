@@ -3,6 +3,7 @@ from app.providers.llm_provider import ILLMProvider, LLMMessage
 from app.db.client import fetch_one, execute
 from app.db.redis_client import get_session, set_session
 from app.config import get_settings
+from app.services.voice_service import stt_transcribe, tts_synthesize
 
 TUTOR_MODE_PROMPTS = {
     1: """You are a Socratic tutor. NEVER give direct answers.
@@ -190,4 +191,49 @@ Student Context:
         "mode_id": mode_id,
         "turn_count": session_turns,
         "concept_id": concept_id
+    }
+
+
+async def get_tutor_voice_response(
+    student_id: str,
+    concept_id: str,
+    mode_id: int,
+    audio_bytes: bytes,
+    session_id: str,
+    language: str,
+    llm: ILLMProvider
+) -> dict:
+    """
+    Full voice pipeline: STT → Tutor LLM → TTS.
+    READS: same as get_tutor_response
+    WRITES: same as get_tutor_response
+    TARGET LATENCY: < 3 seconds end-to-end
+    """
+    stt_result = await stt_transcribe(audio_bytes, language)
+    transcript = stt_result.get("transcript", "")
+
+    if not transcript:
+        return {
+            "session_id": session_id,
+            "transcript": "",
+            "response_text": "",
+            "audio_available": False,
+            "error": "Could not transcribe audio"
+        }
+
+    text_result = await get_tutor_response(
+        student_id, concept_id, mode_id,
+        transcript, session_id, language, llm
+    )
+    response_text = text_result.get("response", "")
+
+    audio_response = await tts_synthesize(response_text, language)
+
+    return {
+        "session_id":      session_id,
+        "transcript":      transcript,
+        "response_text":   response_text,
+        "audio_bytes":     audio_response,
+        "audio_available": bool(audio_response),
+        "turn_count":      text_result.get("turn_count", 1)
     }

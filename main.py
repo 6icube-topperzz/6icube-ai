@@ -4,7 +4,11 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.db.client import get_db_pool
-from app.routers import dcaero, cmi, tutor, study_plan, voice, docs
+from app.routers import (
+    dcaero, cmi, tutor, study_plan, voice, docs,
+    lesson_plan, period_plan, assessment, parent, institution,
+    studio, creator, discovery, specialist
+)
 
 
 @asynccontextmanager
@@ -55,6 +59,15 @@ app.include_router(tutor.router)
 app.include_router(study_plan.router)
 app.include_router(voice.router)
 app.include_router(docs.router)
+app.include_router(lesson_plan.router)
+app.include_router(period_plan.router)
+app.include_router(assessment.router)
+app.include_router(parent.router)
+app.include_router(institution.router)
+app.include_router(studio.router)
+app.include_router(creator.router)
+app.include_router(discovery.router)
+app.include_router(specialist.router)
 
 if __name__ == "__main__":
     import uvicorn

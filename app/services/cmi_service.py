@@ -1,6 +1,7 @@
 import json
 import uuid
 from app.db.client import fetch_one, fetch_all, execute
+from app.providers.llm_provider import ILLMProvider, LLMMessage
 
 DCAERO_WEIGHTS = {
     "D": 0.25,
@@ -124,4 +125,141 @@ async def compute_cmi_delta(student_id: str) -> dict:
         "cmi_delta": round(cmi_delta, 4),
         "signals": {k: round(v, 4) for k, v in signals.items()},
         "concept_count": len(readiness_data)
+    }
+
+
+CMI_TRAJECTORY_SYSTEM = """You are an educational data analyst.
+Predict a student's CMI trajectory based on their learning patterns.
+
+Return ONLY valid JSON:
+{
+  "current_cmi": 0.45,
+  "projections": {
+    "30_days":  {"cmi": 0.55, "confidence": "high|medium|low"},
+    "60_days":  {"cmi": 0.65, "confidence": "high|medium|low"},
+    "90_days":  {"cmi": 0.72, "confidence": "medium"}
+  },
+  "at_risk_concepts": ["concept_id_1", "concept_id_2"],
+  "milestone_predictions": [
+    {"milestone": "Reach 0.60 CMI", "estimated_days": 25}
+  ],
+  "recommendation": "What student should focus on to improve trajectory"
+}"""
+
+
+async def compute_cmi_trajectory(student_id: str, llm: ILLMProvider) -> dict:
+    """
+    Predict CMI over next 30/60/90 days.
+    READS: concept_mastery_index (history), study_plan_items, exam_syllabus_map
+    """
+    sid = uuid.UUID(student_id)
+
+    cmi_history = await fetch_all(
+        """SELECT cmi_value, cmi_delta, computed_at
+           FROM concept_mastery_index
+           WHERE student_id=$1
+           ORDER BY computed_at DESC LIMIT 30""",
+        sid
+    )
+
+    if not cmi_history:
+        return {"error": "No CMI history found", "student_id": student_id}
+
+    current_cmi  = float(cmi_history[0]["cmi_value"])
+    history_vals = [float(r["cmi_value"]) for r in cmi_history]
+
+    if len(history_vals) >= 2:
+        recent_trend = (history_vals[0] - history_vals[-1]) / len(history_vals)
+    else:
+        recent_trend = 0.0
+
+    weak_concepts = await fetch_all(
+        """SELECT concept_id FROM readiness_scores
+           WHERE student_id=$1 AND overall_readiness < 0.4
+           ORDER BY overall_readiness ASC LIMIT 5""",
+        sid
+    )
+    at_risk = [str(r["concept_id"]) for r in weak_concepts]
+
+    plan_data = await fetch_one(
+        """SELECT
+             COUNT(*) FILTER (WHERE status='completed') as done,
+             COUNT(*) FILTER (WHERE scheduled_date <= CURRENT_DATE) as due
+           FROM study_plan_items spi
+           JOIN study_plans sp ON spi.plan_id = sp.plan_id
+           WHERE sp.student_id=$1 AND sp.is_active=true""",
+        sid
+    )
+    adherence = (plan_data["done"] / plan_data["due"]) if plan_data and plan_data["due"] else 0.5
+
+    user_message = f"""
+Predict CMI trajectory for a student:
+- Current CMI: {current_cmi:.3f}
+- Recent trend (per day): {recent_trend:+.4f}
+- Plan adherence: {float(adherence):.0%}
+- At-risk concepts count: {len(at_risk)}
+- Data points available: {len(history_vals)} days
+
+Project realistic 30/60/90-day CMI values.
+Consider: current momentum + adherence + concept gaps.
+"""
+
+    messages = [
+        LLMMessage(role="system", content=CMI_TRAJECTORY_SYSTEM),
+        LLMMessage(role="user", content=user_message)
+    ]
+    response = await llm.complete(messages=messages, temperature=0.2, max_tokens=600, response_format="json_object")
+    result = json.loads(response.content)
+    result["at_risk_concepts"] = at_risk
+    result["current_cmi"] = current_cmi
+    return result
+
+
+async def get_cmi_radar_data(student_id: str) -> dict:
+    """
+    Generate CMI radar chart data (6 DCAERO dimensions).
+    READS: dcaero_evaluation_log, readiness_scores
+    Pure algorithmic — no LLM.
+    """
+    sid = uuid.UUID(student_id)
+
+    scores = await fetch_one(
+        """SELECT
+             AVG(d_score) as d_avg, AVG(c_score) as c_avg,
+             AVG(a_score) as a_avg, AVG(e_score) as e_avg,
+             AVG(r_score) as r_avg, AVG(o_score) as o_avg,
+             AVG(overall_readiness) as overall_avg,
+             COUNT(DISTINCT concept_id) as concepts_assessed
+           FROM dcaero_evaluation_log
+           WHERE student_id=$1""",
+        sid
+    )
+
+    if not scores or not scores["concepts_assessed"]:
+        return {
+            "student_id": student_id,
+            "radar_data": {
+                "depth_of_understanding": 0,
+                "critical_thinking": 0,
+                "application_skill": 0,
+                "engagement_quality": 0,
+                "retention_rate": 0,
+                "originality_index": 0
+            },
+            "overall_cmi": 0,
+            "concepts_assessed": 0
+        }
+
+    return {
+        "student_id": student_id,
+        "radar_data": {
+            "depth_of_understanding": round(float(scores["d_avg"] or 0), 3),
+            "critical_thinking":      round(float(scores["c_avg"] or 0), 3),
+            "application_skill":      round(float(scores["a_avg"] or 0), 3),
+            "engagement_quality":     round(float(scores["e_avg"] or 0), 3),
+            "retention_rate":         round(float(scores["r_avg"] or 0), 3),
+            "originality_index":      round(float(scores["o_avg"] or 0), 3)
+        },
+        "overall_cmi":        round(float(scores["overall_avg"] or 0), 3),
+        "concepts_assessed":  int(scores["concepts_assessed"])
     }

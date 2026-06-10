@@ -1,7 +1,8 @@
 import uuid
-from fastapi import APIRouter
+from fastapi import APIRouter, UploadFile, File, Form
+from fastapi.responses import Response
 from pydantic import BaseModel
-from app.services.tutor_service import get_tutor_response
+from app.services.tutor_service import get_tutor_response, get_tutor_voice_response
 from app.providers.groq_adapter import get_llm_provider
 from app.db.redis_client import set_session, delete_session
 from app.config import get_settings
@@ -50,3 +51,30 @@ async def tutor_message(req: TutorRequest):
 async def end_session(session_id: str):
     await delete_session(session_id)
     return {"status": "session_ended"}
+
+
+@router.post("/voice")
+async def tutor_voice(
+    file: UploadFile = File(...),
+    student_id: str = Form(""),
+    concept_id: str = Form(""),
+    mode_id: int = Form(2),
+    session_id: str = Form(""),
+    language: str = Form("en")
+):
+    llm = get_llm_provider()
+    audio_bytes = await file.read()
+    result = await get_tutor_voice_response(
+        student_id, concept_id, mode_id,
+        audio_bytes, session_id, language, llm
+    )
+    if result.get("audio_bytes"):
+        return Response(
+            content=result["audio_bytes"],
+            media_type="audio/mpeg",
+            headers={
+                "X-Transcript": result.get("transcript", ""),
+                "X-Turn-Count": str(result.get("turn_count", 1))
+            }
+        )
+    return result

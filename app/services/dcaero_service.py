@@ -1,7 +1,7 @@
 import json
 import uuid
 from app.providers.llm_provider import ILLMProvider, LLMMessage
-from app.db.client import fetch_one, execute
+from app.db.client import fetch_one, fetch_all, execute
 
 DCAERO_SYSTEM_PROMPT = """You are an educational assessment expert evaluating a student's response.
 
@@ -138,3 +138,72 @@ Score this response on the DCAERO framework. The prior readiness provides contex
         "prior_readiness": prior_readiness,
         "readiness_delta": scores["overall_readiness"] - prior_readiness
     }
+
+
+CALIBRATE_SYSTEM = """You are an AI prompt engineering expert analyzing tutor performance.
+Identify which DCAERO dimensions are consistently under-scored and suggest prompt improvements.
+
+Return ONLY valid JSON:
+{
+  "weak_dimensions": ["D", "C"],
+  "patterns_found": "Description of what's going wrong",
+  "prompt_improvements": [
+    {
+      "dimension": "D",
+      "current_issue": "What the current prompt misses",
+      "suggested_addition": "Specific text to add to the system prompt"
+    }
+  ],
+  "calibration_confidence": "high|medium|low"
+}"""
+
+
+async def calibrate_prompts(
+    mode_id: int,
+    concept_id: str,
+    llm: ILLMProvider
+) -> dict:
+    """
+    Self-calibrate tutor prompts based on accuracy patterns.
+    READS: tutor_accuracy_scores, dcaero_evaluation_log
+    WRITES: tutor_accuracy_scores (calibration_notes)
+    """
+    accuracy_data = await fetch_all(
+        """SELECT d_score, c_score, a_score, e_score, r_score, o_score
+           FROM dcaero_evaluation_log
+           WHERE concept_id=$1
+           ORDER BY evaluated_at DESC LIMIT 20""",
+        concept_id
+    )
+
+    if len(accuracy_data) < 5:
+        return {"status": "insufficient_data", "minimum_required": 5, "current": len(accuracy_data)}
+
+    dim_avgs = {}
+    for dim in ["d", "c", "a", "e", "r", "o"]:
+        vals = [float(r[f"{dim}_score"]) for r in accuracy_data if r[f"{dim}_score"]]
+        dim_avgs[dim.upper()] = sum(vals) / len(vals) if vals else 0
+
+    weak_dims = [d for d, avg in dim_avgs.items() if avg < 0.45]
+
+    if not weak_dims:
+        return {"status": "no_calibration_needed", "all_dimensions_healthy": True, "averages": dim_avgs}
+
+    user_message = f"""
+Tutor Mode {mode_id} performance on concept {concept_id}:
+Dimension averages: {json.dumps(dim_avgs)}
+Consistently weak dimensions: {weak_dims}
+
+These dimensions score below 0.45 average across 20 student sessions.
+Suggest specific prompt improvements to boost these dimensions.
+"""
+
+    messages = [
+        LLMMessage(role="system", content=CALIBRATE_SYSTEM),
+        LLMMessage(role="user", content=user_message)
+    ]
+    response = await llm.complete(messages=messages, temperature=0.3, max_tokens=800, response_format="json_object")
+    result = json.loads(response.content)
+    result["dimension_averages"] = dim_avgs
+    result["samples_analyzed"] = len(accuracy_data)
+    return result
